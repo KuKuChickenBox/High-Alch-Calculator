@@ -181,7 +181,7 @@
     var html = "";
 
     if (isNaN(coins) || coins <= 0) {
-      html += '<div class="verdict"><div class="big">Enter your coins above</div>' +
+      html += '<div class="verdict"><div class="big">Enter your coins</div>' +
               '<div class="sub">Best right now: ' + best.name + ' at ' + fmt(best.profit) + ' gp profit per cast.</div></div>';
     } else if (best.profit <= 0) {
       html += '<div class="verdict none"><div class="big">Neither is profitable right now</div>' +
