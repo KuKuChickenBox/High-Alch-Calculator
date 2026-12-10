@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>High Alch Calculator</title>
+<style>
+  :root {
+    --bg: #1d1913; --panel: #2a241b; --line: #4a3f2e;
+    --text: #eadfc6; --muted: #a99c7e; --gold: #e3b13a;
+    --good: #86c46a; --bad: #d9715a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 520px; margin: 0 auto; }
+  h1 { font: 700 22px/1.2 Georgia, serif; margin: 4px 0 14px; color: var(--gold); }
+  label { display: block; font-size: 14px; color: var(--muted); margin-bottom: 6px; }
+  input {
+    width: 100%; padding: 12px; font-size: 20px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  button {
+    padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font-size: 14px; cursor: pointer;
+  }
+  #status { font-size: 13px; color: var(--muted); }
+  .verdict {
+    margin: 18px 0 12px; padding: 16px; border-radius: 10px;
+    background: var(--panel); border: 2px solid var(--gold);
+  }
+  .verdict.none { border-color: var(--bad); }
+  .verdict .big { font: 700 24px/1.25 Georgia, serif; }
+  .verdict .sub { color: var(--muted); margin-top: 6px; font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 10px; overflow: hidden; }
+  th, td { padding: 9px 10px; text-align: right; border-bottom: 1px solid var(--line); font-size: 15px; }
+  th:first-child, td:first-child { text-align: left; color: var(--muted); }
+  th { color: var(--gold); font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  .win { background: rgba(227,177,58,.12); }
+  .good { color: var(--good); } .bad { color: var(--bad); }
+  .note { font-size: 13px; color: var(--muted); margin-top: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>High Alch Calculator</h1>
+
+  <label for="coins">Your coins (you can type 2.5m or 800k)</label>
+  <input id="coins" inputmode="text" autocomplete="off" placeholder="e.g. 1.2m">
+
+  <div class="row">
+    <button id="refresh" type="button">Refresh prices</button>
+    <span id="status">Loading prices…</span>
+  </div>
+
+  <div id="result"></div>
+
+  <p class="note">
+    Prices are the current instant-buy prices from the OSRS Wiki real-time prices API
+    (updates when you press Refresh and about once a minute). Profit per cast = high alch value
+    − necklace price − nature rune price. Buy amounts are capped by each item's 4-hour GE buy limit.
+  </p>
+</main>
+
+<script>
+(function () {
+  var API = "https://prices.runescape.wiki/api/v1/osrs";
+  var NAMES = { nature: "nature rune", emerald: "emerald necklace", ruby: "ruby necklace" };
+  var mapping = null, prices = null, loadedAt = null;
+
+  var coinsEl = document.getElementById("coins");
+  var statusEl = document.getElementById("status");
+  var resultEl = document.getElementById("result");
+
+  try { var saved = localStorage.getItem("alchCoins"); if (saved) coinsEl.value = saved; } catch (e) {}
+
+  function fmt(n) { return Math.round(n).toLocaleString("en-US"); }
+
+  function parseCoins(s) {
+    s = String(s).trim().toLowerCase().replace(/[, ]/g, "");
+    var m = s.match(/^(\d*\.?\d+)([kmb]?)$/);
+    if (!m) return NaN;
+    var mult = { "": 1, k: 1e3, m: 1e6, b: 1e9 }[m[2]];
+    return Math.floor(parseFloat(m[1]) * mult);
+  }
+
+  function findItem(name) {
+    for (var i = 0; i < mapping.length; i++) {
+      if (mapping[i].name && mapping[i].name.toLowerCase() === name) return mapping[i];
+    }
+    return null;
+  }
+
+  async function load() {
+    statusEl.textContent = "Loading prices…";
+    try {
+      if (!mapping) {
+        var r1 = await fetch(API + "/mapping");
+        if (!r1.ok) throw new Error("mapping " + r1.status);
+        mapping = await r1.json();
+      }
+      var r2 = await fetch(API + "/latest");
+      if (!r2.ok) throw new Error("latest " + r2.status);
+      prices = (await r2.json()).data;
+      loadedAt = new Date();
+      statusEl.textContent = "Updated " + loadedAt.toLocaleTimeString();
+    } catch (err) {
+      statusEl.textContent = "Couldn't load prices. Check your connection and press Refresh.";
+      prices = null;
+    }
+    render();
+  }
+
+  function render() {
+    resultEl.innerHTML = "";
+    if (!mapping || !prices) return;
+
+    var nature = findItem(NAMES.nature), em = findItem(NAMES.emerald), ru = findItem(NAMES.ruby);
+    if (!nature || !em || !ru) {
+      resultEl.innerHTML = '<p class="bad">Couldn\'t find one of the items in the wiki data.</p>';
+      return;
+    }
+    var np = prices[nature.id] && prices[nature.id].high;
+    var rows = [em, ru].map(function (it) {
+      var p = prices[it.id] && prices[it.id].high;
+      if (!p || !np) return { name: it.name, missing: true };
+      var cost = p + np;
+      var profit = it.highalch - cost;
+      return {
+        name: it.name, price: p, alch: it.highalch, cost: cost, profit: profit,
+        limit: Math.min(it.limit || Infinity, nature.limit || Infinity)
+      };
+    });
+    if (rows.some(function (r) { return r.missing; })) {
+      resultEl.innerHTML = '<p class="bad">A price is missing right now. Try Refresh in a moment.</p>';
+      return;
+    }
+
+    var coins = parseCoins(coinsEl.value);
+    var haveCoins = !isNaN(coins) && coins > 0;
+    if (haveCoins) {
+      rows.forEach(function (r) {
+        r.afford = Math.floor(coins / r.cost);               // E = floor(C / (N + R))
+        r.qty = Math.min(r.afford, r.limit);
+        r.final = r.qty * r.alch + (coins - r.qty * r.cost); // C_final = E*A + leftover
+      });
+    }
+    var best = haveCoins
+      ? (rows[0].final >= rows[1].final ? rows[0] : rows[1])
+      : (rows[0].profit >= rows[1].profit ? rows[0] : rows[1]);
+    var html = "";
+
+    if (isNaN(coins) || coins <= 0) {
+      html += '<div class="verdict"><div class="big">Enter your coins above</div>' +
+              '<div class="sub">Best right now: ' + best.name + ' at ' + fmt(best.profit) + ' gp profit per cast.</div></div>';
+    } else if (best.profit <= 0) {
+      html += '<div class="verdict none"><div class="big">Neither is profitable right now</div>' +
+              '<div class="sub">Best is ' + best.name + ' at ' + fmt(best.profit) + ' gp per cast.</div></div>';
+    } else {
+      var afford = best.afford;
+      var qty = best.qty;
+      var capped = afford > best.limit;
+      html += '<div class="verdict"><div class="big">Buy ' + fmt(qty) + ' ' + best.name + 's<br>and ' + fmt(qty) + ' nature runes</div>' +
+              '<div class="sub">You\'d end with ' + fmt(best.final) + ' gp &middot; cost ' + fmt(qty * best.cost) + ' gp &middot; profit ' + fmt(qty * best.profit) + ' gp' +
+              (capped ? '<br>Limited by the GE buy limit (' + fmt(best.limit) + '). You could afford ' + fmt(afford) + '.' : '') +
+              '</div></div>';
+    }
+
+    html += '<table><tr><th></th><th>Emerald</th><th>Ruby</th></tr>';
+    function line(label, key, cls) {
+      html += "<tr><td>" + label + "</td>";
+      rows.forEach(function (r) {
+        var v = r[key], c = "";
+        if (cls) c = v >= 0 ? "good" : "bad";
+        html += '<td class="' + c + (r === best ? " win" : "") + '">' + fmt(v) + "</td>";
+      });
+      html += "</tr>";
+    }
+    line("Necklace price", "price");
+    html += "<tr><td>Nature rune</td><td>" + fmt(np) + "</td><td>" + fmt(np) + "</td></tr>";
+    line("High alch value", "alch");
+    line("Profit per cast", "profit", true);
+    if (haveCoins) {
+      line("Pairs to buy", "qty");
+      line("Coins after alching", "final");
+    }
+    html += "</table>";
+    resultEl.innerHTML = html;
+  }
+
+  coinsEl.addEventListener("input", function () {
+    try { localStorage.setItem("alchCoins", coinsEl.value); } catch (e) {}
+    render();
+  });
+  document.getElementById("refresh").addEventListener("click", load);
+  setInterval(load, 60000);
+  load();
+})();
+</script>
+</body>
+</html>
