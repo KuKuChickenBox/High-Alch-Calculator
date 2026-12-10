@@ -65,11 +65,19 @@
   }
 
   .row { flex-wrap: wrap; }
-  #sheet {
+  .tablewrap { overflow-x: auto; border-radius: 10px; }
+  th { vertical-align: bottom; min-width: 86px; line-height: 1.2; }
+  th:first-child, td:first-child { min-width: 0; position: sticky; left: 0; background: var(--panel); }
+  .hname { display: block; overflow-wrap: anywhere; }
+  .rm { margin-top: 4px; padding: 0 10px; font-size: 14px; line-height: 1.5; }
+  .result { display: block; width: 100%; text-align: left; margin-top: 6px; }
+  #itemResults { margin-top: 6px; }
+  #addMsg { color: var(--muted); font-size: 14px; margin: 8px 0 0; min-height: 1.2em; }
+  .sheet {
     display: none; position: fixed; inset: 0; z-index: 10; overflow: auto;
     background: rgba(0,0,0,.65); padding: 16px;
   }
-  #sheet.open { display: block; }
+  .sheet.open { display: block; }
   .card {
     max-width: 460px; margin: 0 auto; padding: 16px; border-radius: 12px;
     background: var(--bg); border: 1px solid var(--line);
@@ -99,11 +107,11 @@
         <button id="mBtn" type="button" aria-label="Add m (million)">m</button>
         <button id="refresh" type="button">Refresh prices</button>
       </div>
-      <div class="row"><button id="colorsBtn" type="button">Colors</button><button id="lockBtn" type="button" aria-pressed="false">Rotation: auto</button><span id="status">Loading prices…</span></div>
+      <div class="row"><button id="addBtn" type="button">Add item</button><button id="colorsBtn" type="button">Colors</button><button id="lockBtn" type="button" aria-pressed="false">Rotation: auto</button><span id="status">Loading prices…</span></div>
       <p class="note">
         Prices are the current instant-buy prices from the OSRS Wiki real-time prices API
         (updates when you press Refresh and about once a minute). Profit per cast = high alch value
-        − necklace price − nature rune price. Buy amounts are capped by each item's 4-hour GE buy limit.
+        − item price − nature rune price. Buy amounts are capped by each item's 4-hour GE buy limit.
       </p>
     </section>
 
@@ -113,7 +121,16 @@
   </div>
 
 </main>
-<div id="sheet" role="dialog" aria-modal="true" aria-label="Customize colors">
+<div id="addSheet" class="sheet" role="dialog" aria-modal="true" aria-label="Add an item">
+  <div class="card">
+    <h2>Add an item to compare</h2>
+    <input id="itemSearch" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. mithril platebody">
+    <div id="itemResults"></div>
+    <p id="addMsg" role="status"></p>
+    <div class="row"><button id="closeAdd" type="button">Done</button></div>
+  </div>
+</div>
+<div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-label="Customize colors">
   <div class="card">
     <h2>Customize colors</h2>
     <div id="picks"></div>
@@ -148,11 +165,41 @@
     return Math.floor(parseFloat(m[1]) * mult);
   }
 
+  var MAX_ITEMS = 8;
+  var byId = null;
+  var tracked = null; // array of item ids the user compares
+  try {
+    var rawItems = localStorage.getItem("alchItems");
+    if (rawItems) {
+      var arr = JSON.parse(rawItems);
+      if (Array.isArray(arr)) tracked = arr.filter(function (x) { return typeof x === "number"; });
+    }
+  } catch (e) {}
+  function saveTracked() {
+    try { localStorage.setItem("alchItems", JSON.stringify(tracked)); } catch (e) {}
+  }
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
   function findItem(name) {
     for (var i = 0; i < mapping.length; i++) {
       if (mapping[i].name && mapping[i].name.toLowerCase() === name) return mapping[i];
     }
     return null;
+  }
+
+  function onMappingLoaded() {
+    byId = {};
+    mapping.forEach(function (it) { byId[it.id] = it; });
+    if (tracked === null) { // first run: start with the two necklaces
+      tracked = [];
+      ["emerald necklace", "ruby necklace"].forEach(function (n) {
+        var it = findItem(n);
+        if (it) tracked.push(it.id);
+      });
+      saveTracked();
+    }
   }
 
   async function load() {
@@ -162,6 +209,7 @@
         var r1 = await fetch(API + "/mapping");
         if (!r1.ok) throw new Error("mapping " + r1.status);
         mapping = await r1.json();
+        onMappingLoaded();
       }
       var r2 = await fetch(API + "/latest");
       if (!r2.ok) throw new Error("latest " + r2.status);
@@ -179,78 +227,170 @@
     resultEl.innerHTML = "";
     if (!mapping || !prices) return;
 
-    var nature = findItem(NAMES.nature), em = findItem(NAMES.emerald), ru = findItem(NAMES.ruby);
-    if (!nature || !em || !ru) {
-      resultEl.innerHTML = '<p class="bad">Couldn\'t find one of the items in the wiki data.</p>';
+    var nature = findItem("nature rune");
+    var np = nature && prices[nature.id] && prices[nature.id].high;
+    if (!nature || !np) {
+      resultEl.innerHTML = '<p class="bad">Couldn\'t get the nature rune price. Try Refresh in a moment.</p>';
       return;
     }
-    var np = prices[nature.id] && prices[nature.id].high;
-    var rows = [em, ru].map(function (it) {
-      var p = prices[it.id] && prices[it.id].high;
-      if (!p || !np) return { name: it.name, missing: true };
-      var cost = p + np;
-      var profit = it.highalch - cost;
-      return {
-        name: it.name, price: p, alch: it.highalch, cost: cost, profit: profit,
-        limit: Math.min(it.limit || Infinity, nature.limit || Infinity)
-      };
+
+    var rows = [];
+    tracked.forEach(function (id) {
+      var it = byId[id];
+      if (!it) return;
+      var p = prices[id] && prices[id].high;
+      var r = { id: id, name: it.name, alch: it.highalch };
+      if (p) {
+        r.price = p;
+        r.cost = p + np;
+        r.profit = it.highalch - r.cost;
+        r.limit = Math.min(it.limit || Infinity, nature.limit || Infinity);
+      }
+      rows.push(r);
     });
-    if (rows.some(function (r) { return r.missing; })) {
-      resultEl.innerHTML = '<p class="bad">A price is missing right now. Try Refresh in a moment.</p>';
+
+    if (!rows.length) {
+      resultEl.innerHTML = '<div class="verdict none"><div class="big">No items to compare</div>' +
+        '<div class="sub">Tap Add item to start.</div></div>';
       return;
     }
 
     var coins = parseCoins(coinsEl.value);
     var haveCoins = !isNaN(coins) && coins > 0;
+    var priced = rows.filter(function (r) { return r.price != null; });
     if (haveCoins) {
-      rows.forEach(function (r) {
-        r.afford = Math.floor(coins / r.cost);               // E = floor(C / (N + R))
+      priced.forEach(function (r) {
+        r.afford = Math.floor(coins / r.cost);                 // E = floor(C / (N + R))
         r.qty = Math.min(r.afford, r.limit);
-        r.final = r.qty * r.alch + (coins - r.qty * r.cost); // C_final = E*A + leftover
+        r.final = r.qty * r.alch + (coins - r.qty * r.cost);   // C_final = E*A + leftover
       });
     }
-    var best = haveCoins
-      ? (rows[0].final >= rows[1].final ? rows[0] : rows[1])
-      : (rows[0].profit >= rows[1].profit ? rows[0] : rows[1]);
-    var html = "";
+    var best = null;
+    priced.forEach(function (r) {
+      if (!best) { best = r; return; }
+      if (haveCoins ? r.final > best.final : r.profit > best.profit) best = r;
+    });
 
-    if (isNaN(coins) || coins <= 0) {
+    var html = "";
+    if (!best) {
+      html += '<div class="verdict none"><div class="big">No current prices</div>' +
+              '<div class="sub">None of your items have a price right now. Try Refresh.</div></div>';
+    } else if (!haveCoins) {
       html += '<div class="verdict"><div class="big">Enter your coins</div>' +
-              '<div class="sub">Best right now: ' + best.name + ' at ' + fmt(best.profit) + ' gp profit per cast.</div></div>';
+              '<div class="sub">Best right now: ' + esc(best.name) + ' at ' + fmt(best.profit) + ' gp profit per cast.</div></div>';
     } else if (best.profit <= 0) {
-      html += '<div class="verdict none"><div class="big">Neither is profitable right now</div>' +
-              '<div class="sub">Best is ' + best.name + ' at ' + fmt(best.profit) + ' gp per cast.</div></div>';
+      html += '<div class="verdict none"><div class="big">' +
+              (priced.length > 1 ? "None are profitable right now" : esc(best.name) + " isn't profitable right now") +
+              '</div><div class="sub">Best is ' + esc(best.name) + ' at ' + fmt(best.profit) + ' gp per cast.</div></div>';
+    } else if (best.qty < 1) {
+      html += '<div class="verdict none"><div class="big">Not enough coins yet</div>' +
+              '<div class="sub">One ' + esc(best.name) + ' and one nature rune cost ' + fmt(best.cost) + ' gp.</div></div>';
     } else {
-      var afford = best.afford;
-      var qty = best.qty;
-      var capped = afford > best.limit;
-      html += '<div class="verdict"><div class="big">Buy ' + fmt(qty) + ' ' + best.name + 's<br>and ' + fmt(qty) + ' nature runes</div>' +
-              '<div class="sub">You\'d end with ' + fmt(best.final) + ' gp &middot; cost ' + fmt(qty * best.cost) + ' gp &middot; profit ' + fmt(qty * best.profit) + ' gp' +
-              (capped ? '<br>Limited by the GE buy limit (' + fmt(best.limit) + '). You could afford ' + fmt(afford) + '.' : '') +
+      var capped = best.afford > best.limit;
+      html += '<div class="verdict"><div class="big">Buy ' + fmt(best.qty) + '&times; ' + esc(best.name) +
+              '<br>and ' + fmt(best.qty) + '&times; nature rune</div>' +
+              '<div class="sub">You\'d end with ' + fmt(best.final) + ' gp &middot; cost ' + fmt(best.qty * best.cost) +
+              ' gp &middot; profit ' + fmt(best.qty * best.profit) + ' gp' +
+              (capped ? '<br>Limited by the GE buy limit (' + fmt(best.limit) + '). You could afford ' + fmt(best.afford) + '.' : '') +
               '</div></div>';
     }
 
-    html += '<table><tr><th></th><th>Emerald</th><th>Ruby</th></tr>';
+    html += '<div class="tablewrap"><table><tr><th></th>';
+    rows.forEach(function (r) {
+      html += '<th><span class="hname">' + esc(r.name) + '</span>' +
+              '<button type="button" class="rm" data-id="' + r.id + '" aria-label="Stop tracking ' + esc(r.name) + '">&times;</button></th>';
+    });
+    html += "</tr>";
+    var needsPrice = { price: 1, profit: 1, qty: 1, final: 1 };
     function line(label, key, cls) {
       html += "<tr><td>" + label + "</td>";
       rows.forEach(function (r) {
-        var v = r[key], c = "";
-        if (cls) c = v >= 0 ? "good" : "bad";
-        html += '<td class="' + c + (r === best ? " win" : "") + '">' + fmt(v) + "</td>";
+        var c = "", txt;
+        if (needsPrice[key] && r.price == null) {
+          txt = "&mdash;";
+        } else {
+          var v = r[key];
+          txt = fmt(v);
+          if (cls) c = v >= 0 ? "good" : "bad";
+        }
+        html += '<td class="' + c + (r === best ? " win" : "") + '">' + txt + "</td>";
       });
       html += "</tr>";
     }
-    line("Necklace price", "price");
-    html += "<tr><td>Nature rune</td><td>" + fmt(np) + "</td><td>" + fmt(np) + "</td></tr>";
+    line("Item price", "price");
+    html += "<tr><td>Nature rune</td>";
+    rows.forEach(function () { html += "<td>" + fmt(np) + "</td>"; });
+    html += "</tr>";
     line("High alch value", "alch");
     line("Profit per cast", "profit", true);
     if (haveCoins) {
       line("Pairs to buy", "qty");
       line("Coins after alching", "final");
     }
-    html += "</table>";
+    html += "</table></div>";
     resultEl.innerHTML = html;
   }
+
+  // ---- Remove an item (the x in a column header) ----
+  resultEl.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest(".rm") : null;
+    if (!b) return;
+    var id = parseInt(b.getAttribute("data-id"), 10);
+    tracked = tracked.filter(function (x) { return x !== id; });
+    saveTracked();
+    render();
+  });
+
+  // ---- Add an item ----
+  var addSheet = document.getElementById("addSheet");
+  var searchEl = document.getElementById("itemSearch");
+  var resultsEl = document.getElementById("itemResults");
+  var addMsg = document.getElementById("addMsg");
+
+  function runSearch() {
+    var q = searchEl.value.trim().toLowerCase();
+    resultsEl.innerHTML = "";
+    addMsg.textContent = "";
+    if (!mapping) { addMsg.textContent = "The item list is still loading. Try again in a moment."; return; }
+    if (tracked.length >= MAX_ITEMS) { addMsg.textContent = "You can compare up to " + MAX_ITEMS + " items. Remove one first."; return; }
+    if (q.length < 2) return;
+    var out = [];
+    mapping.forEach(function (it) {
+      if (!it.name || !(it.highalch > 0) || tracked.indexOf(it.id) !== -1) return;
+      if (prices && !(prices[it.id] && prices[it.id].high)) return; // skip items with no GE price
+      if (it.name.toLowerCase().indexOf(q) !== -1) out.push(it);
+    });
+    out.sort(function (a, b) {
+      var as = a.name.toLowerCase().indexOf(q) === 0 ? 0 : 1;
+      var bs = b.name.toLowerCase().indexOf(q) === 0 ? 0 : 1;
+      return (as - bs) || (a.name.length - b.name.length) || (a.name < b.name ? -1 : 1);
+    });
+    out.slice(0, 10).forEach(function (it) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "result";
+      btn.textContent = it.name + " (alch " + fmt(it.highalch) + ")";
+      btn.addEventListener("click", function () { addItem(it.id); });
+      resultsEl.appendChild(btn);
+    });
+    if (!out.length) addMsg.textContent = "No tradeable, alchable items match that.";
+  }
+  function addItem(id) {
+    if (tracked.indexOf(id) === -1 && tracked.length < MAX_ITEMS) tracked.push(id);
+    saveTracked();
+    searchEl.value = "";
+    resultsEl.innerHTML = "";
+    addMsg.textContent = "";
+    addSheet.classList.remove("open");
+    render();
+  }
+  document.getElementById("addBtn").addEventListener("click", function () {
+    addSheet.classList.add("open");
+    runSearch();
+    searchEl.focus();
+  });
+  document.getElementById("closeAdd").addEventListener("click", function () { addSheet.classList.remove("open"); });
+  searchEl.addEventListener("input", runSearch);
 
   coinsEl.addEventListener("input", function () {
     try { localStorage.setItem("alchCoins", coinsEl.value); } catch (e) {}
